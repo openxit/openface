@@ -677,18 +677,18 @@ class OpenFaceTracker:
     
     def run(self):
         """Main loop"""
-        print("Starting camera...")
+        print("Starting camera...", flush=True)
         self.start_camera()
-        print("Camera started successfully")
+        print("Camera started successfully", flush=True)
         self.running = True
         
-        print(f"\n=== OpenFace v{VERSION} Started ===")
-        print("Controls:")
-        print("  q - Quit")
-        print("  r - Reset box")
-        print("  s - Save screenshot")
-        print("  c - Toggle auto-commit")
-        print("=====================================\n")
+        print(f"\n=== OpenFace v{VERSION} Started ===", flush=True)
+        print("Controls:", flush=True)
+        print("  q - Quit", flush=True)
+        print("  r - Reset box", flush=True)
+        print("  s - Save screenshot", flush=True)
+        print("  c - Toggle auto-commit", flush=True)
+        print("=====================================\n", flush=True)
         
         auto_commit_enabled = True
         
