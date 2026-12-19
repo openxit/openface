@@ -410,13 +410,14 @@ class OpenFaceTracker:
     
     def process_frame(self, frame: np.ndarray) -> np.ndarray:
         """Process a single frame and return annotated frame"""
-        # print("Processing frame...")
+        print("  process_frame: start", flush=True)
         h, w = frame.shape[:2]
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        print("  process_frame: converted to RGB", flush=True)
         
         # Create MediaPipe Image
         mp_image = Image(image_format=ImageFormat.SRGB, data=rgb_frame)
-        # print("MediaPipe image created")
+        print("  process_frame: MediaPipe image created", flush=True)
         
         # Process face (VIDEO mode needs timestamp)
         face_result = self.face_landmarker.detect_for_video(mp_image, self.frame_timestamp_ms)
@@ -689,6 +690,56 @@ class OpenFaceTracker:
         print("  s - Save screenshot", flush=True)
         print("  c - Toggle auto-commit", flush=True)
         print("=====================================\n", flush=True)
+        
+        auto_commit_enabled = True
+        frame_count = 0
+        
+        while self.running:
+            print(f"Frame {frame_count}: reading...", flush=True)
+            ret, frame = self.cap.read()
+            print(f"Frame {frame_count}: ret={ret}", flush=True)
+            if not ret:
+                print("Failed to read frame")
+                break
+            
+            # Mirror for natural interaction
+            frame = cv2.flip(frame, 1)
+            
+            # Update timestamp for VIDEO mode
+            self.frame_timestamp_ms = int(time.time() * 1000)
+            print(f"Frame {frame_count}: processing...", flush=True)
+            
+            # Process
+            annotated = self.process_frame(frame)
+            print(f"Frame {frame_count}: showing...", flush=True)
+            
+            # Show
+            cv2.imshow('OpenFace - Face/Hand/Eye/Lip Tracking', annotated)
+            
+            # Handle keys
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord('q'):
+                break
+            elif key == ord('r'):
+                self.state.box = None
+                self.state.box_creating = False
+                print("Box reset")
+            elif key == ord('s'):
+                timestamp = time.strftime('%Y%m%d_%H%M%S')
+                filename = f"openface_{timestamp}.png"
+                cv2.imwrite(str(REPO_PATH / filename), annotated)
+                print(f"Screenshot saved: {filename}")
+            elif key == ord('c'):
+                auto_commit_enabled = not auto_commit_enabled
+                print(f"Auto-commit: {'ON' if auto_commit_enabled else 'OFF'}")
+            
+            if auto_commit_enabled:
+                self.auto_commit()
+            
+            frame_count += 1
+        
+        self.stop_camera()
+        print("OpenFace stopped")
         
         auto_commit_enabled = True
         
