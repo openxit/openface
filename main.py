@@ -371,6 +371,7 @@ class OpenFaceTracker:
         
         for backend in backends:
             for w, h in resolutions:
+                print(f"Trying backend {backend} at {w}x{h}...")
                 self.cap = cv2.VideoCapture(self.camera_index, backend)
                 self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
                 self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
@@ -387,7 +388,11 @@ class OpenFaceTracker:
                         self.height = actual_height
                         print(f"Camera started: {actual_width}x{actual_height} (backend: {backend})")
                         return
+                    else:
+                        print(f"  Backend {backend} opened but failed to read frame")
                     self.cap.release()
+                else:
+                    print(f"  Backend {backend} failed to open")
         
         raise RuntimeError(f"Could not open camera {self.camera_index} at any supported resolution/backend")
         
