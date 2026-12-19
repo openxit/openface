@@ -683,21 +683,18 @@ class OpenFaceTracker:
         print("Camera started successfully", flush=True)
         self.running = True
         
-        print(f"\n=== OpenFace v{VERSION} Started ===", flush=True)
-        print("Controls:", flush=True)
-        print("  q - Quit", flush=True)
-        print("  r - Reset box", flush=True)
-        print("  s - Save screenshot", flush=True)
-        print("  c - Toggle auto-commit", flush=True)
-        print("=====================================\n", flush=True)
+        print(f"\n=== OpenFace v{VERSION} Started ===")
+        print("Controls:")
+        print("  q - Quit")
+        print("  r - Reset box")
+        print("  s - Save screenshot")
+        print("  c - Toggle auto-commit")
+        print("=====================================\n")
         
         auto_commit_enabled = True
-        frame_count = 0
         
         while self.running:
-            print(f"Frame {frame_count}: reading...", flush=True)
             ret, frame = self.cap.read()
-            print(f"Frame {frame_count}: ret={ret}", flush=True)
             if not ret:
                 print("Failed to read frame")
                 break
@@ -707,11 +704,9 @@ class OpenFaceTracker:
             
             # Update timestamp for VIDEO mode
             self.frame_timestamp_ms = int(time.time() * 1000)
-            print(f"Frame {frame_count}: processing...", flush=True)
             
             # Process
             annotated = self.process_frame(frame)
-            print(f"Frame {frame_count}: showing...", flush=True)
             
             # Show
             cv2.imshow('OpenFace - Face/Hand/Eye/Lip Tracking', annotated)
@@ -735,8 +730,6 @@ class OpenFaceTracker:
             
             if auto_commit_enabled:
                 self.auto_commit()
-            
-            frame_count += 1
         
         self.stop_camera()
         print("OpenFace stopped")
