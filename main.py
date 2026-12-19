@@ -15,7 +15,6 @@ Features:
 
 import cv2
 import numpy as np
-import mediapipe as mp
 import math
 import time
 import subprocess
@@ -24,9 +23,17 @@ import os
 from dataclasses import dataclass, field
 from typing import Optional, Tuple, List
 from enum import Enum
-import json
-import threading
 from pathlib import Path
+
+# MediaPipe Tasks API (v1.x)
+from mediapipe.tasks.python.vision import (
+    FaceLandmarker, FaceLandmarkerOptions,
+    HandLandmarker, HandLandmarkerOptions,
+    RunningMode
+)
+from mediapipe.tasks.python import BaseOptions
+from mediapipe.tasks.python.vision.core.image import Image, ImageFormat
+from mediapipe.tasks.python.vision.core.image_processing_options import ImageProcessingOptions
 
 # ============================================================================
 # CONFIGURATION & CONSTANTS
@@ -34,13 +41,13 @@ from pathlib import Path
 
 VERSION = "0.1.0"
 REPO_PATH = Path(__file__).parent
-GITHUB_REMOTE = "origin"  # assumes repo is already initialized
+GITHUB_REMOTE = "origin"
 
-# MediaPipe landmark indices
+# MediaPipe landmark indices (Face Mesh 468 points)
 class FaceLandmarks:
-    # Lips (outer contour)
+    # Lips outer contour
     LIPS_OUTER = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291]
-    # Lips (inner contour)
+    # Lips inner contour
     LIPS_INNER = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95]
     # Left eye
     LEFT_EYE = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246]
@@ -52,30 +59,25 @@ class FaceLandmarks:
     FACE_OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
 
 class HandLandmarks:
-    # Finger tips
     THUMB_TIP = 4
     INDEX_TIP = 8
     MIDDLE_TIP = 12
     RING_TIP = 16
     PINKY_TIP = 20
-    # Finger MCPs
     THUMB_MCP = 2
     INDEX_MCP = 5
     MIDDLE_MCP = 9
     RING_MCP = 13
     PINKY_MCP = 17
-    # Wrist
     WRIST = 0
 
 # Gesture thresholds
-PINCH_THRESHOLD = 0.04  # Normalized distance for pinch detection
-BOX_CREATION_THRESHOLD = 0.08  # Distance to trigger box creation
-MIN_BOX_SIZE = 50  # Minimum box size in pixels
-CORNER_GRAB_RADIUS = 20  # Radius to grab corners
+PINCH_THRESHOLD = 0.04  # Normalized distance
+MIN_BOX_SIZE = 50  # pixels
+CORNER_GRAB_RADIUS = 20  # pixels
 
 # Colors (BGR)
 COLORS = {
-    'face_mesh': (0, 255, 0),
     'lips_outer': (0, 255, 255),
     'lips_inner': (255, 0, 255),
     'left_eye': (255, 255, 0),
@@ -86,13 +88,22 @@ COLORS = {
     'hand_connections': (200, 200, 200),
     'pinch_active': (0, 255, 0),
     'pinch_inactive': (0, 0, 255),
-    'box': (0, 0, 0),  # Black box
+    'box': (0, 0, 0),
     'box_corner': (0, 255, 255),
     'box_corner_active': (0, 165, 255),
     'text': (255, 255, 255),
     'text_bg': (0, 0, 0),
     'fps': (0, 255, 0),
 }
+
+HAND_CONNECTIONS = [
+    (0, 1), (1, 2), (2, 3), (3, 4),  # Thumb
+    (0, 5), (5, 6), (6, 7), (7, 8),  # Index
+    (5, 9), (9, 10), (10, 11), (11, 12),  # Middle
+    (9, 13), (13, 14), (14, 15), (15, 16),  # Ring
+    (13, 17), (17, 18), (18, 19), (19, 20),  # Pinky
+    (0, 17)  # Palm
+]
 
 # ============================================================================
 # DATA CLASSES
@@ -113,12 +124,6 @@ class Point2D:
         return Point2D(self.x + (other.x - self.x) * t, self.y + (other.y - self.y) * t)
 
 @dataclass
-class Point3D:
-    x: float
-    y: float
-    z: float
-
-@dataclass
 class Box:
     """Draggable, resizable box with 4 corners"""
     top_left: Point2D
@@ -128,7 +133,6 @@ class Box:
     corner_radius: int = 10
     is_dragging: bool = False
     drag_corner: Optional[int] = None  # 0=TL, 1=TR, 2=BR, 3=BL
-    drag_offset: Point2D = field(default_factory=lambda: Point2D(0, 0))
     
     @property
     def top_right(self) -> Point2D:
@@ -168,9 +172,7 @@ class Box:
         return None
     
     def set_corner(self, index: int, point: Point2D):
-        """Set a specific corner, maintaining rectangle validity"""
         min_size = MIN_BOX_SIZE
-        
         if index == 0:  # Top-left
             self.top_left.x = min(point.x, self.bottom_right.x - min_size)
             self.top_left.y = min(point.y, self.bottom_right.y - min_size)
@@ -191,19 +193,18 @@ class Box:
         self.bottom_right.y += dy
     
     def draw(self, frame: np.ndarray, active_corner: Optional[int] = None):
-        """Draw the box with corners"""
         tl = self.top_left.to_tuple()
         br = self.bottom_right.to_tuple()
         
-        # Draw filled rectangle (semi-transparent black)
+        # Filled rectangle (semi-transparent)
         overlay = frame.copy()
         cv2.rectangle(overlay, tl, br, self.color, -1)
         cv2.addWeighted(overlay, 0.3, frame, 0.7, 0, frame)
         
-        # Draw border
+        # Border
         cv2.rectangle(frame, tl, br, self.color, self.border_thickness)
         
-        # Draw corners
+        # Corners
         for i, corner in enumerate(self.corners):
             c = corner.to_tuple()
             color = COLORS['box_corner_active'] if i == active_corner else COLORS['box_corner']
@@ -212,7 +213,6 @@ class Box:
 
 @dataclass
 class TrackingState:
-    """Current tracking state"""
     face_landmarks: Optional[List[Point2D]] = None
     left_hand_landmarks: Optional[List[Point2D]] = None
     right_hand_landmarks: Optional[List[Point2D]] = None
@@ -230,15 +230,13 @@ class TrackingState:
 # UTILITY FUNCTIONS
 # ============================================================================
 
-def normalized_to_pixel(point: mp.framework.formats.landmark_pb2.NormalizedLandmark, 
-                        width: int, height: int) -> Point2D:
-    """Convert normalized landmark to pixel coordinates"""
-    return Point2D(point.x * width, point.y * height)
+def landmark_to_point(landmark, width: int, height: int) -> Point2D:
+    """Convert MediaPipe normalized landmark to pixel coordinates"""
+    return Point2D(landmark.x * width, landmark.y * height)
 
-def get_landmark_points(landmarks: mp.framework.formats.landmark_pb2.NormalizedLandmarkList,
-                        indices: List[int], width: int, height: int) -> List[Point2D]:
-    """Extract specific landmark points"""
-    return [normalized_to_pixel(landmarks.landmark[i], width, height) for i in indices]
+def get_landmark_points(landmarks_list: List, indices: List[int], width: int, height: int) -> List[Point2D]:
+    """Extract specific landmark points from landmark list"""
+    return [landmark_to_point(landmarks_list[i], width, height) for i in indices if i < len(landmarks_list)]
 
 def calculate_pinch_distance(landmarks: List[Point2D]) -> float:
     """Calculate distance between thumb tip and index tip"""
@@ -250,7 +248,6 @@ def calculate_lip_openness(landmarks: List[Point2D]) -> float:
     """Calculate mouth openness ratio"""
     if len(landmarks) < 20:
         return 0.0
-    # Use inner lip landmarks for openness
     top_lip = landmarks[13]  # Upper lip center (inner)
     bottom_lip = landmarks[14]  # Lower lip center (inner)
     left_corner = landmarks[0]
@@ -266,15 +263,11 @@ def calculate_eye_gaze(eye_landmarks: List[Point2D], iris_landmarks: List[Point2
     if not eye_landmarks or not iris_landmarks:
         return Point2D(0, 0)
     
-    # Eye center
     eye_center_x = sum(p.x for p in eye_landmarks) / len(eye_landmarks)
     eye_center_y = sum(p.y for p in eye_landmarks) / len(eye_landmarks)
-    
-    # Iris center
     iris_center_x = sum(p.x for p in iris_landmarks) / len(iris_landmarks)
     iris_center_y = sum(p.y for p in iris_landmarks) / len(iris_landmarks)
     
-    # Gaze vector (normalized)
     gaze_x = (iris_center_x - eye_center_x) * 10
     gaze_y = (iris_center_y - eye_center_y) * 10
     
@@ -282,13 +275,11 @@ def calculate_eye_gaze(eye_landmarks: List[Point2D], iris_landmarks: List[Point2
 
 def draw_landmarks(frame: np.ndarray, points: List[Point2D], color: Tuple[int, int, int], 
                    radius: int = 2, thickness: int = -1):
-    """Draw landmark points on frame"""
     for point in points:
         cv2.circle(frame, point.to_tuple(), radius, color, thickness)
 
 def draw_connections(frame: np.ndarray, points: List[Point2D], connections: List[Tuple[int, int]],
                      color: Tuple[int, int, int], thickness: int = 1):
-    """Draw connections between landmarks"""
     for start_idx, end_idx in connections:
         if start_idx < len(points) and end_idx < len(points):
             cv2.line(frame, points[start_idx].to_tuple(), points[end_idx].to_tuple(), color, thickness)
@@ -296,27 +287,10 @@ def draw_connections(frame: np.ndarray, points: List[Point2D], connections: List
 def draw_text_with_bg(frame: np.ndarray, text: str, position: Tuple[int, int],
                       font_scale: float = 0.6, color: Tuple[int, int, int] = COLORS['text'],
                       bg_color: Tuple[int, int, int] = COLORS['text_bg'], thickness: int = 1):
-    """Draw text with background rectangle"""
     (text_w, text_h), baseline = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
     x, y = position
     cv2.rectangle(frame, (x - 2, y - text_h - 2), (x + text_w + 2, y + baseline + 2), bg_color, -1)
     cv2.putText(frame, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, font_scale, color, thickness)
-
-# MediaPipe face mesh connections (simplified)
-FACE_MESH_CONNECTIONS = [
-    # Face oval
-    (0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7), (7, 8), (8, 9), (9, 10),
-    # Simplified - using face oval indices
-]
-
-HAND_CONNECTIONS = [
-    (0, 1), (1, 2), (2, 3), (3, 4),  # Thumb
-    (0, 5), (5, 6), (6, 7), (7, 8),  # Index
-    (5, 9), (9, 10), (10, 11), (11, 12),  # Middle
-    (9, 13), (13, 14), (14, 15), (15, 16),  # Ring
-    (13, 17), (17, 18), (18, 19), (19, 20),  # Pinky
-    (0, 17)  # Palm
-]
 
 # ============================================================================
 # MAIN TRACKER CLASS
@@ -330,24 +304,9 @@ class OpenFaceTracker:
         self.running = False
         self.state = TrackingState()
         
-        # Initialize MediaPipe
-        self.mp_face_mesh = mp.solutions.face_mesh
-        self.mp_hands = mp.solutions.hands
-        self.mp_drawing = mp.solutions.drawing_utils
-        self.mp_drawing_styles = mp.solutions.drawing_styles
-        
-        self.face_mesh = self.mp_face_mesh.FaceMesh(
-            max_num_faces=1,
-            refine_landmarks=True,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5
-        )
-        
-        self.hands = self.mp_hands.Hands(
-            max_num_hands=2,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5
-        )
+        # Initialize MediaPipe Tasks API
+        self._init_face_landmarker()
+        self._init_hand_landmarker()
         
         # Camera
         self.cap = None
@@ -356,11 +315,49 @@ class OpenFaceTracker:
         self.fps = 0
         self.frame_count = 0
         self.last_fps_time = time.time()
+        self.frame_timestamp_ms = 0
         
         # GitHub auto-commit
         self.last_commit_time = 0
         self.commit_interval = 30  # seconds
         
+    def _init_face_landmarker(self):
+        """Initialize MediaPipe Face Landmarker"""
+        base_options = BaseOptions(model_asset_path=self._get_model_path('face_landmarker.task'))
+        options = FaceLandmarkerOptions(
+            base_options=base_options,
+            running_mode=RunningMode.VIDEO,
+            num_faces=1,
+            min_face_detection_confidence=0.5,
+            min_face_presence_confidence=0.5,
+            min_tracking_confidence=0.5,
+            output_face_blendshapes=False,
+            output_facial_transformation_matrixes=False
+        )
+        self.face_landmarker = FaceLandmarker.create_from_options(options)
+    
+    def _init_hand_landmarker(self):
+        """Initialize MediaPipe Hand Landmarker"""
+        base_options = BaseOptions(model_asset_path=self._get_model_path('hand_landmarker.task'))
+        options = HandLandmarkerOptions(
+            base_options=base_options,
+            running_mode=RunningMode.VIDEO,
+            num_hands=2,
+            min_hand_detection_confidence=0.5,
+            min_hand_presence_confidence=0.5,
+            min_tracking_confidence=0.5
+        )
+        self.hand_landmarker = HandLandmarker.create_from_options(options)
+    
+    def _get_model_path(self, model_name: str) -> str:
+        """Get model path - use local downloaded models"""
+        model_dir = REPO_PATH / 'models'
+        model_path = model_dir / model_name
+        if model_path.exists():
+            return str(model_path)
+        # Fallback - MediaPipe will auto-download if needed
+        return ""
+    
     def start_camera(self):
         """Initialize camera"""
         self.cap = cv2.VideoCapture(self.camera_index)
@@ -380,36 +377,36 @@ class OpenFaceTracker:
         if self.cap:
             self.cap.release()
         cv2.destroyAllWindows()
+        
+        # Close MediaPipe landmarkers
+        if hasattr(self, 'face_landmarker'):
+            self.face_landmarker.close()
+        if hasattr(self, 'hand_landmarker'):
+            self.hand_landmarker.close()
     
     def process_frame(self, frame: np.ndarray) -> np.ndarray:
         """Process a single frame and return annotated frame"""
         h, w = frame.shape[:2]
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        rgb_frame.flags.writeable = False
         
-        # Process face mesh
-        face_results = self.face_mesh.process(rgb_frame)
+        # Create MediaPipe Image
+        mp_image = Image(image_format=ImageFormat.SRGB, data=rgb_frame)
+        
+        # Process face (VIDEO mode needs timestamp)
+        face_result = self.face_landmarker.detect_for_video(mp_image, self.frame_timestamp_ms)
         
         # Process hands
-        hand_results = self.hands.process(rgb_frame)
+        hand_result = self.hand_landmarker.detect_for_video(mp_image, self.frame_timestamp_ms)
         
-        rgb_frame.flags.writeable = True
-        annotated_frame = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2BGR)
+        annotated_frame = frame.copy()
         
         # ---- FACE TRACKING ----
-        if face_results.multi_face_landmarks:
-            face_landmarks = face_results.multi_face_landmarks[0]
+        if face_result.face_landmarks:
+            face_landmarks = face_result.face_landmarks[0]  # List of NormalizedLandmark
             
             # All face landmarks
-            all_face_points = [normalized_to_pixel(lm, w, h) for lm in face_landmarks.landmark]
+            all_face_points = [landmark_to_point(lm, w, h) for lm in face_landmarks]
             self.state.face_landmarks = all_face_points
-            
-            # Draw face mesh (optional - can be heavy)
-            # self.mp_drawing.draw_landmarks(
-            #     annotated_frame, face_landmarks, self.mp_face_mesh.FACEMESH_TESSELATION,
-            #     landmark_drawing_spec=None,
-            #     connection_drawing_spec=self.mp_drawing_styles.get_default_face_mesh_tesselation_style()
-            # )
             
             # ---- LIPS TRACKING ----
             lips_outer = get_landmark_points(face_landmarks, FaceLandmarks.LIPS_OUTER, w, h)
@@ -418,7 +415,6 @@ class OpenFaceTracker:
             draw_landmarks(annotated_frame, lips_outer, COLORS['lips_outer'], 2)
             draw_landmarks(annotated_frame, lips_inner, COLORS['lips_inner'], 2)
             
-            # Lip openness
             self.state.lip_openness = calculate_lip_openness(lips_inner)
             
             # ---- EYE TRACKING ----
@@ -459,10 +455,13 @@ class OpenFaceTracker:
         left_hand_points = None
         right_hand_points = None
         
-        if hand_results.multi_hand_landmarks:
-            for i, hand_landmarks in enumerate(hand_results.multi_hand_landmarks):
-                handedness = hand_results.multi_handedness[i].classification[0].label
-                points = [normalized_to_pixel(lm, w, h) for lm in hand_landmarks.landmark]
+        if hand_result.hand_landmarks:
+            for i, hand_landmarks in enumerate(hand_result.hand_landmarks):
+                handedness = "Right"  # Default
+                if hand_result.handedness and i < len(hand_result.handedness):
+                    handedness = hand_result.handedness[i][0].category_name
+                
+                points = [landmark_to_point(lm, w, h) for lm in hand_landmarks]
                 
                 # Draw hand skeleton
                 draw_connections(annotated_frame, points, HAND_CONNECTIONS, COLORS['hand_connections'], 2)
@@ -502,18 +501,21 @@ class OpenFaceTracker:
     
     def _process_gestures(self, frame: np.ndarray, w: int, h: int):
         """Process pinch gestures for box creation and manipulation"""
-        left_pinch = self.state.left_pinch_distance < PINCH_THRESHOLD * max(w, h)
-        right_pinch = self.state.right_pinch_distance < PINCH_THRESHOLD * max(w, h)
+        max_dim = max(w, h)
+        left_pinch = (self.state.left_hand_landmarks is not None and 
+                      self.state.left_pinch_distance < PINCH_THRESHOLD * max_dim)
+        right_pinch = (self.state.right_hand_landmarks is not None and 
+                       self.state.right_pinch_distance < PINCH_THRESHOLD * max_dim)
         
         self.state.both_hands_pinch = left_pinch and right_pinch
         
-        # Visual feedback for pinch status
+        # Visual feedback
         status_text = "BOTH PINCH" if self.state.both_hands_pinch else f"L:{'Y' if left_pinch else 'N'} R:{'Y' if right_pinch else 'N'}"
         draw_text_with_bg(frame, status_text, (10, 60), 0.7, 
                          COLORS['pinch_active'] if self.state.both_hands_pinch else COLORS['pinch_inactive'])
         
-        if self.state.both_hands_pinch:
-            # Get pinch centers (midpoint between thumb and index)
+        if self.state.both_hands_pinch and self.state.left_hand_landmarks and self.state.right_hand_landmarks:
+            # Get pinch centers
             left_thumb = self.state.left_hand_landmarks[HandLandmarks.THUMB_TIP]
             left_index = self.state.left_hand_landmarks[HandLandmarks.INDEX_TIP]
             right_thumb = self.state.right_hand_landmarks[HandLandmarks.THUMB_TIP]
@@ -545,9 +547,8 @@ class OpenFaceTracker:
                     draw_text_with_bg(frame, "RELEASE TO CONFIRM", (w//2 - 120, h//2 + 40), 0.7, COLORS['pinch_active'])
             
             elif self.state.box:
-                # Box exists - check if we're grabbing a corner
+                # Box exists - check if grabbing a corner
                 if not self.state.box.is_dragging:
-                    # Check if either pinch is near a corner
                     for hand_center, hand_name in [(left_center, 'L'), (right_center, 'R')]:
                         corner_idx = self.state.box.get_corner_index(hand_center)
                         if corner_idx is not None:
@@ -556,14 +557,12 @@ class OpenFaceTracker:
                             break
                 
                 if self.state.box.is_dragging and self.state.box.drag_corner is not None:
-                    # Use the hand that grabbed the corner
                     active_hand = left_center if left_pinch else right_center
                     self.state.box.set_corner(self.state.box.drag_corner, active_hand)
         
         else:
             # Pinch released
             if self.state.box_creating and not self.state.box:
-                # Finalize box creation
                 left_center, right_center = self.state.creation_start_points
                 if left_center and right_center:
                     tl = Point2D(min(left_center.x, right_center.x), min(left_center.y, right_center.y))
@@ -573,7 +572,6 @@ class OpenFaceTracker:
                         self.state.box = Box(tl, br)
                         print(f"Box created: {tl.to_tuple()} -> {br.to_tuple()}")
             
-            # Release box dragging
             if self.state.box and self.state.box.is_dragging:
                 self.state.box.is_dragging = False
                 self.state.box.drag_corner = None
@@ -583,7 +581,6 @@ class OpenFaceTracker:
     
     def _draw_ui(self, frame: np.ndarray, w: int, h: int):
         """Draw UI overlay with stats"""
-        # FPS
         self.frame_count += 1
         current_time = time.time()
         if current_time - self.last_fps_time >= 1.0:
@@ -594,7 +591,6 @@ class OpenFaceTracker:
         draw_text_with_bg(frame, f"FPS: {self.fps:.1f}", (w - 120, 30), 0.6, COLORS['fps'])
         draw_text_with_bg(frame, f"OpenFace v{VERSION}", (10, 30), 0.6)
         
-        # Tracking status
         status_y = 90
         if self.state.face_landmarks:
             draw_text_with_bg(frame, "FACE: TRACKING", (10, status_y), 0.5, COLORS['pinch_active'])
@@ -622,7 +618,6 @@ class OpenFaceTracker:
                              f"{'DRAGGING' if self.state.box.is_dragging else 'IDLE'}", (10, status_y), 0.5, 
                              COLORS['box_corner_active'] if self.state.box.is_dragging else COLORS['text'])
         
-        # Instructions
         instructions = [
             "GESTURES:",
             "- Pinch both hands (thumb+index) and pull apart to CREATE box",
@@ -640,20 +635,13 @@ class OpenFaceTracker:
             return
         
         try:
-            # Check if there are changes
             result = subprocess.run(['git', 'status', '--porcelain'], 
                                   cwd=REPO_PATH, capture_output=True, text=True)
             if result.stdout.strip():
-                # Add all changes
                 subprocess.run(['git', 'add', '-A'], cwd=REPO_PATH, check=True)
-                
-                # Commit
                 commit_msg = f"Auto-commit: OpenFace v{VERSION} - {time.strftime('%Y-%m-%d %H:%M:%S')}"
                 subprocess.run(['git', 'commit', '-m', commit_msg], cwd=REPO_PATH, check=True)
-                
-                # Push
                 subprocess.run(['git', 'push', GITHUB_REMOTE], cwd=REPO_PATH, check=True)
-                
                 print(f"Auto-committed and pushed: {commit_msg}")
                 self.last_commit_time = current_time
         except subprocess.CalledProcessError as e:
@@ -685,6 +673,9 @@ class OpenFaceTracker:
             # Mirror for natural interaction
             frame = cv2.flip(frame, 1)
             
+            # Update timestamp for VIDEO mode
+            self.frame_timestamp_ms = int(time.time() * 1000)
+            
             # Process
             annotated = self.process_frame(frame)
             
@@ -708,7 +699,6 @@ class OpenFaceTracker:
                 auto_commit_enabled = not auto_commit_enabled
                 print(f"Auto-commit: {'ON' if auto_commit_enabled else 'OFF'}")
             
-            # Auto-commit
             if auto_commit_enabled:
                 self.auto_commit()
         
@@ -747,11 +737,8 @@ def main():
         subprocess.run(['git', 'init'], cwd=REPO_PATH)
         subprocess.run(['git', 'config', 'user.name', 'OpenFace Bot'], cwd=REPO_PATH)
         subprocess.run(['git', 'config', 'user.email', 'openface@local'], cwd=REPO_PATH)
-        
-        # Create initial commit
         subprocess.run(['git', 'add', '-A'], cwd=REPO_PATH)
         subprocess.run(['git', 'commit', '-m', f'Initial commit: OpenFace v{VERSION}'], cwd=REPO_PATH)
-        
         print("Git repository initialized. Add remote with: git remote add origin <url>")
     
     # Run tracker
