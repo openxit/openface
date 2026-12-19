@@ -359,18 +359,32 @@ class OpenFaceTracker:
         return ""
     
     def start_camera(self):
-        """Initialize camera"""
-        self.cap = cv2.VideoCapture(self.camera_index)
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-        self.cap.set(cv2.CAP_PROP_FPS, 30)
+        """Initialize camera with fallback resolutions"""
+        # Try requested resolution first, then fallback to common resolutions
+        resolutions = [
+            (self.width, self.height),
+            (1920, 1080),
+            (1280, 720),
+            (640, 480),
+        ]
         
-        if not self.cap.isOpened():
-            raise RuntimeError(f"Could not open camera {self.camera_index}")
+        for w, h in resolutions:
+            self.cap = cv2.VideoCapture(self.camera_index)
+            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+            self.cap.set(cv2.CAP_PROP_FPS, 30)
+            
+            if self.cap.isOpened():
+                actual_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                actual_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                if actual_width >= w * 0.9 and actual_height >= h * 0.9:  # Close enough
+                    self.width = actual_width
+                    self.height = actual_height
+                    print(f"Camera started: {actual_width}x{actual_height}")
+                    return
+                self.cap.release()
         
-        actual_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        actual_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        print(f"Camera started: {actual_width}x{actual_height}")
+        raise RuntimeError(f"Could not open camera {self.camera_index} at any supported resolution")
         
     def stop_camera(self):
         """Release camera"""
