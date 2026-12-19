@@ -359,8 +359,9 @@ class OpenFaceTracker:
         return ""
     
     def start_camera(self):
-        """Initialize camera with fallback resolutions"""
-        # Try requested resolution first, then fallback to common resolutions
+        """Initialize camera with fallback resolutions and backends"""
+        # Try different backends on Windows
+        backends = [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]
         resolutions = [
             (self.width, self.height),
             (1920, 1080),
@@ -368,23 +369,27 @@ class OpenFaceTracker:
             (640, 480),
         ]
         
-        for w, h in resolutions:
-            self.cap = cv2.VideoCapture(self.camera_index)
-            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
-            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
-            self.cap.set(cv2.CAP_PROP_FPS, 30)
-            
-            if self.cap.isOpened():
-                actual_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                actual_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                if actual_width >= w * 0.9 and actual_height >= h * 0.9:  # Close enough
-                    self.width = actual_width
-                    self.height = actual_height
-                    print(f"Camera started: {actual_width}x{actual_height}")
-                    return
-                self.cap.release()
+        for backend in backends:
+            for w, h in resolutions:
+                self.cap = cv2.VideoCapture(self.camera_index, backend)
+                self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+                self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+                self.cap.set(cv2.CAP_PROP_FPS, 30)
+                self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # Reduce latency
+                
+                if self.cap.isOpened():
+                    # Test read a frame
+                    ret, test_frame = self.cap.read()
+                    if ret and test_frame is not None:
+                        actual_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                        actual_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                        self.width = actual_width
+                        self.height = actual_height
+                        print(f"Camera started: {actual_width}x{actual_height} (backend: {backend})")
+                        return
+                    self.cap.release()
         
-        raise RuntimeError(f"Could not open camera {self.camera_index} at any supported resolution")
+        raise RuntimeError(f"Could not open camera {self.camera_index} at any supported resolution/backend")
         
     def stop_camera(self):
         """Release camera"""
