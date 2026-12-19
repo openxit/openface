@@ -715,8 +715,8 @@ def main():
     
     parser = argparse.ArgumentParser(description='OpenFace - Advanced Tracking with Gesture Control')
     parser.add_argument('--camera', type=int, default=0, help='Camera index (default: 0)')
-    parser.add_argument('--width', type=int, default=1280, help='Camera width (default: 1280)')
-    parser.add_argument('--height', type=int, default=720, help='Camera height (default: 720)')
+    parser.add_argument('--width', type=int, default=1920, help='Camera width (default: 1920)')
+    parser.add_argument('--height', type=int, default=1080, help='Camera height (default: 1080)')
     parser.add_argument('--version', action='version', version=f'OpenFace {VERSION}')
     
     args = parser.parse_args()
