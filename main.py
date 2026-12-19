@@ -410,14 +410,11 @@ class OpenFaceTracker:
     
     def process_frame(self, frame: np.ndarray) -> np.ndarray:
         """Process a single frame and return annotated frame"""
-        print("  process_frame: start", flush=True)
         h, w = frame.shape[:2]
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        print("  process_frame: converted to RGB", flush=True)
         
         # Create MediaPipe Image
         mp_image = Image(image_format=ImageFormat.SRGB, data=rgb_frame)
-        print("  process_frame: MediaPipe image created", flush=True)
         
         # Process face (VIDEO mode needs timestamp)
         face_result = self.face_landmarker.detect_for_video(mp_image, self.frame_timestamp_ms)
